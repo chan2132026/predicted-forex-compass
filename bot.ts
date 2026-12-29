@@ -13,6 +13,11 @@ const COMMIT8 = process.env.COMMIT8 ?? (DRY_RUN ? "dryrun00" : "");
 if (!DRY_RUN && (!KEY || !COMMIT8)) {
   throw new Error("CT_API_KEY and COMMIT8 required (or set DRY_RUN=1)");
 }
+// A mistyped COMMIT8 would silently mistag every race order, so refuse
+// anything that is not exactly 8 lowercase hex characters.
+if (!DRY_RUN && !/^[0-9a-f]{8}$/.test(COMMIT8)) {
+  throw new Error(`COMMIT8 must be 8 lowercase hex chars, got "${COMMIT8}"`);
+}
 
 // Target notional weights as a fraction of equity; the rest stays cash.
 // Symbols use the MASSIVE_FX listings shown by GET /v1/instruments?asset_class=fx.
@@ -50,12 +55,17 @@ async function existingClientOrderIds(): Promise<Set<string>> {
   return ids;
 }
 
-// Place one tranche: half of each target weight as notional market buys.
-export async function tranche(n: 1 | 2) {
-  if (n !== 1 && n !== 2) throw new Error(`tranche must be 1 or 2, got ${n}`);
+// Place one tranche as notional market buys. Tranches 1-2 build the
+// target position (half the target weight each); tranches 3-4 are
+// eighth-weight top-ups, for adding tagged fills later in the race
+// without materially raising exposure.
+export async function tranche(n: 1 | 2 | 3 | 4) {
+  if (n < 1 || n > 4) throw new Error(`tranche must be 1-4, got ${n}`);
+  const scale = n <= 2 ? 0.5 : 0.125;
+  const account = DRY_RUN ? null : await api("/v1/account");
   const equity = DRY_RUN
     ? Number(process.env.DRY_EQUITY ?? "100000")
-    : Number((await api("/v1/account")).equity ?? (await api("/v1/account")).cash);
+    : Number(account.equity ?? account.cash);
   if (!Number.isFinite(equity) || equity <= 0) {
     throw new Error(`invalid equity: ${equity}`);
   }
@@ -68,7 +78,7 @@ export async function tranche(n: 1 | 2) {
   for (const [symbol, w] of Object.entries(TARGETS)) {
     i++;
     const clientOrderId = `mf1.${COMMIT8}.${i}`;
-    const notional = Math.floor(equity * w * 0.5);
+    const notional = Math.floor(equity * w * scale);
     if (!Number.isFinite(notional) || notional <= 0) {
       throw new Error(`invalid notional for ${symbol}: ${notional}`);
     }
@@ -98,6 +108,6 @@ export async function tranche(n: 1 | 2) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const n = Number(process.argv[2] ?? "1") as 1 | 2;
+  const n = Number(process.argv[2] ?? "1") as 1 | 2 | 3 | 4;
   tranche(n).catch((e) => { console.error(e); process.exit(1); });
 }
